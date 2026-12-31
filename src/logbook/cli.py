@@ -454,6 +454,11 @@ def main(argv: list[str] | None = None) -> int:
     serve_api_parser.add_argument("--env", type=Path, default=Path(".env"))
     serve_api_parser.add_argument("--host", default=None)
     serve_api_parser.add_argument("--port", type=int, default=None)
+    serve_api_parser.add_argument(
+        "--allow-anonymous-local",
+        action="store_true",
+        help="permit missing LOGBOOK_READ_TOKEN only on 127.0.0.1 or ::1",
+    )
 
     watch_web_parser = subparsers.add_parser(
         "watch-web",
@@ -696,7 +701,9 @@ def main(argv: list[str] | None = None) -> int:
             execute=args.execute,
         )
     if args.command == "serve-api":
-        return _serve_api(args.env, args.host, args.port)
+        return _serve_api(
+            args.env, args.host, args.port, allow_anonymous_local=args.allow_anonymous_local
+        )
     if args.command == "watch-web":
         return _watch_web(args.env, args.host, args.port)
     if args.command == "watch":
@@ -2292,11 +2299,27 @@ def _memory_action_resolve(
     return 0
 
 
-def _serve_api(env_path: Path, host: str | None, port: int | None) -> int:
+def _serve_api(
+    env_path: Path, host: str | None, port: int | None, *, allow_anonymous_local: bool = False
+) -> int:
     try:
         config = load_app_config(env_path)
     except ConfigError as error:
         print(f"config_error: {error}", file=sys.stderr)
+        return 2
+
+    bind_host = host or (config.api.bind_host if config.api is not None else "127.0.0.1")
+    bind_port = port or (config.api.port if config.api is not None else 8765)
+
+    if allow_anonymous_local and bind_host not in ("127.0.0.1", "::1"):
+        print("config_error: --allow-anonymous-local requires a loopback address", file=sys.stderr)
+        return 2
+    read_token = config.api.read_token if config.api else None
+    if not read_token and not allow_anonymous_local:
+        print("config_error: serve-api requires LOGBOOK_READ_TOKEN", file=sys.stderr)
+        return 2
+    if config.api and read_token and read_token == config.api.action_token:
+        print("config_error: read and action tokens must differ", file=sys.stderr)
         return 2
 
     from logbook.api import create_app
@@ -2306,9 +2329,6 @@ def _serve_api(env_path: Path, host: str | None, port: int | None) -> int:
     except ImportError:
         print("config_error: uvicorn is required to serve the FastAPI app", file=sys.stderr)
         return 2
-
-    bind_host = host or (config.api.bind_host if config.api is not None else "127.0.0.1")
-    bind_port = port or (config.api.port if config.api is not None else 8765)
 
     app = create_app(config)
     uvicorn.run(app, host=bind_host, port=bind_port)
