@@ -223,15 +223,21 @@ Render canonical daily logs from routed inbox entries:
 PYTHONPATH=src python3 -m logbook.cli consolidate-logs --env .env --vault /Users/bernd/Obsidian/obs-vault --writer obsidian-cli
 ```
 
-Start the read-only FastAPI status API on the configured loopback host and port:
+Set a nonblank `LOGBOOK_READ_TOKEN` in the service environment file before starting
+or upgrading the API, including launchd and supervised installations. Use a separate
+`LOGBOOK_ACTION_TOKEN` if actions are enabled. Restart the API after replacing the file.
+The running process retains its original tokens until it exits.
 
 ```bash
 PYTHONPATH=src python3 -m logbook.cli serve-api --env .env
 ```
 
 The interactive Swagger UI is available at `/docs`, ReDoc at `/redoc`, and the OpenAPI schema at
-`/openapi.json`. If `LOGBOOK_READ_TOKEN` is set, use Swagger's **Authorize** control with a bearer
-token before calling status endpoints.
+`/openapi.json`. Use Swagger's **Authorize** control with the read bearer token for protected routes.
+
+For intentional local-only use without a read token, add `--allow-anonymous-local`
+with a bind address of `127.0.0.1` or `::1`. This permits reads by local processes.
+Never forward that listener. A configured token still applies.
 
 Bounded action endpoints use `LOGBOOK_ACTION_TOKEN` and only record auditable intent in SQLite:
 

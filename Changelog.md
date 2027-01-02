@@ -21,6 +21,12 @@ production version remains 1.2.3.
 
 ## [Unreleased]
 
+### Changed
+
+- Require a nonblank read token distinct from the action token before `serve-api`
+  starts. Anonymous reads require explicit loopback-only opt-in. Configure the
+  read token before restarting existing supervised installations.
+
 ### Fixed
 
 - Validate read-only discovery of large existing source jobs in bounded pages;

@@ -163,6 +163,35 @@ class StatusApiTests(TestCase):
         self.assertEqual(code, 2)
         self.assertIn("config_error", stderr.getvalue())
 
+    def test_serve_api_rejects_unprotected_startup(self) -> None:
+        with TemporaryDirectory() as tmp, patch("uvicorn.run") as run:
+            env = _write_watch_env(Path(tmp))
+            base = env.read_text()
+            for suffix in ("", "LOGBOOK_READ_TOKEN=   ", 'LOGBOOK_READ_TOKEN="  "',
+                           "LOGBOOK_READ_TOKEN=same\nLOGBOOK_ACTION_TOKEN=same"):
+                with self.subTest(suffix=suffix), redirect_stderr(StringIO()):
+                    env.write_text(base + suffix)
+                    self.assertEqual(main(["serve-api", "--env", str(env)]), 2)
+            run.assert_not_called()
+
+    def test_serve_api_anonymous_opt_in_requires_effective_loopback(self) -> None:
+        with TemporaryDirectory() as tmp, patch("uvicorn.run") as run:
+            env = _write_watch_env(Path(tmp))
+            base = env.read_text()
+            args = ["serve-api", "--env", str(env), "--allow-anonymous-local"]
+            env.write_text(base + "LOGBOOK_API_BIND_HOST=0.0.0.0")
+            with redirect_stderr(StringIO()):
+                self.assertEqual(main(args), 2)
+                self.assertEqual(main(args + ["--host", "::"]), 2)
+            run.assert_not_called()
+            for host in ("127.0.0.1", "::1"):
+                self.assertEqual(main(args + ["--host", host]), 0)
+                self.assertEqual(run.call_args.kwargs["host"], host)
+            env.write_text(base + "LOGBOOK_READ_TOKEN=synthetic")
+            self.assertEqual(main(args), 0)
+            client = TestClient(run.call_args.args[0])
+            self.assertEqual(client.get("/jobs").status_code, 401)
+
     def test_read_token_is_required_when_configured(self) -> None:
         with TemporaryDirectory() as tmp:
             app_config = _app_config(Path(tmp), read_token="read-secret")
