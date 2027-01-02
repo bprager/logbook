@@ -31,6 +31,11 @@ production version remains 1.2.3.
 - Wait briefly for the exact stopped recovery container to finish asynchronous
   removal, requiring a fresh empty volume check and refusing other consumers.
 
+### Removed
+
+- Stop tracking the root `secrets.yaml` recovery snapshot and ignore local
+  copies. Back up any needed copy outside the checkout before updating.
+
 ### Changed
 
 - Report bounded consumer identity/state when the post-recovery volume check

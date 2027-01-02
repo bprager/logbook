@@ -84,9 +84,17 @@ Host roles:
 
 ## Configuration
 
-Host-local runtime settings live in `.env`, which is intentionally ignored by git. Encrypted deployable settings live in tracked `secrets.yaml`, protected with SOPS/age; do not decrypt or print secret values in logs or release notes.
+Keep host-local runtime settings in the ignored `.env` file. Store encrypted
+recovery snapshots outside this repository and keep decryption keys separate.
 
-The local placeholder includes:
+Before updating an older checkout, preserve any needed copy of `secrets.yaml`
+in private storage. Git may remove the tracked file during the update. For
+recovery, use a trusted host to decrypt the current snapshot, verify the
+settings and restore only the values needed in `.env`. Keep plaintext out of
+logs and release notes. Removing the file from the current tree leaves older
+revisions in Git history.
+
+The runtime settings include the following items.
 
 - `ODIN_API_TOKEN`
 - `LOGBOOK_READ_TOKEN`
