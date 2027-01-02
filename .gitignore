@@ -13,6 +13,7 @@
 .env
 .env.*
 !.env.example
+/secrets.yaml
 
 # Python
 __pycache__/
