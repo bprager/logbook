@@ -45,9 +45,38 @@ def _signature(stat):
 
 def record_activity(db, outcome, activity, now=None):
     timestamp = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+    iso = timestamp.isoformat(timespec='seconds')
     db.execute('INSERT OR REPLACE INTO agent_status VALUES (?,?)',
-               ('last_' + outcome, json.dumps({'at': timestamp.isoformat(timespec='seconds'),
-                                               'activity': activity})))
+               ('last_' + outcome, json.dumps({'at': iso, 'activity': activity})))
+    try:
+        db.execute('''CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL, outcome TEXT NOT NULL, activity TEXT NOT NULL)''')
+        db.execute('INSERT INTO events(at,outcome,activity) VALUES (?,?,?)', (iso, outcome, activity))
+        db.execute('DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 50)')
+    except sqlite3.Error:
+        pass
+
+
+def _write_progress(root: Path, data: dict):
+    target = root / 'agent-progress.json'
+    tmp = root / '.agent-progress.tmp'
+    try:
+        payload = {**data, 'updated_at': time.time()}
+        tmp.write_text(json.dumps(payload))
+        os.replace(tmp, target)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _clear_progress(root: Path):
+    try:
+        (root / 'agent-progress.json').unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class Outbox:
@@ -67,6 +96,9 @@ class Outbox:
             retries INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
             failure TEXT)''')
         self.db.execute('CREATE TABLE IF NOT EXISTS agent_status (key TEXT PRIMARY KEY, value TEXT)')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL, outcome TEXT NOT NULL, activity TEXT NOT NULL)''')
         self.db.commit()
         self.recover()
 
@@ -96,13 +128,15 @@ class Outbox:
             inserted = self.db.execute('INSERT OR IGNORE INTO outbox(checksum,metadata) VALUES (?,?)',
                                        (meta.sha256, json.dumps(asdict(meta))))
             if inserted.rowcount:
-                record_activity(self.db, 'success', 'Recording buffered')
+                record_activity(self.db, 'success', f'Recording buffered — {meta.filename}')
 
     def snapshot(self, folder):
-        for source in sorted(folder.iterdir()):
-            if (source.is_symlink() or not source.is_file() or source.name.startswith('.') or
-                    source.suffix.lower() != '.mp3'):
-                continue
+        candidates = [
+            source for source in sorted(folder.iterdir())
+            if not (source.is_symlink() or not source.is_file() or source.name.startswith('.') or
+                    source.suffix.lower() != '.mp3')
+        ]
+        for index, source in enumerate(candidates, 1):
             before = source.stat()
             if not 0 < before.st_size <= self.config.max_bytes:
                 continue
@@ -114,6 +148,11 @@ class Outbox:
             try:
                 digest = sha256()
                 count = 0
+                last_progress = 0.0
+                _write_progress(self.config.root, {
+                    'stage': 'Copying', 'file': source.name, 'done': 0, 'total': before.st_size,
+                    'index': index, 'count': len(candidates),
+                })
                 fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
                 with os.fdopen(fd, 'rb') as reader, (staging / 'audio.mp3').open('wb') as writer:
                     if _signature(os.fstat(reader.fileno())) != _signature(before):
@@ -124,6 +163,13 @@ class Outbox:
                             raise OSError('source_changed')
                         digest.update(chunk)
                         writer.write(chunk)
+                        now_mono = time.monotonic()
+                        if now_mono - last_progress >= 0.5:
+                            last_progress = now_mono
+                            _write_progress(self.config.root, {
+                                'stage': 'Copying', 'file': source.name, 'done': count,
+                                'total': before.st_size, 'index': index, 'count': len(candidates),
+                            })
                     writer.flush()
                     os.fsync(writer.fileno())
                 if count != before.st_size or _signature(source.stat()) != _signature(before):
@@ -148,6 +194,7 @@ class Outbox:
             finally:
                 if staging.exists():
                     shutil.rmtree(staging)
+        _clear_progress(self.config.root)
 
     def pending(self, now):
         return self.db.execute('SELECT * FROM outbox WHERE receipt IS NULL AND next_attempt<=? '
@@ -159,7 +206,10 @@ class Outbox:
                             'next_attempt=? + min(3600, 30 * (1 << min(retries,7))) '
                             'WHERE checksum=? AND receipt IS NULL', (code, now, checksum))
             if updated.rowcount:
-                record_activity(self.db, 'failure', 'Upload: ' + code, now)
+                row = self.db.execute('SELECT metadata FROM outbox WHERE checksum=?', (checksum,)).fetchone()
+                name = json.loads(row[0]).get('filename') if row else None
+                label = f'Upload: {code} — {name}' if name else 'Upload: ' + code
+                record_activity(self.db, 'failure', label, now)
 
     def acknowledge(self, checksum, receipt):
         if receipt.get('state') != 'present' or not isinstance(receipt.get('receipt_id'), str):
@@ -169,14 +219,20 @@ class Outbox:
                             'WHERE checksum=? AND receipt IS NULL',
                             (receipt['receipt_id'], checksum))
             if updated.rowcount:
-                record_activity(self.db, 'success', 'Upload received')
+                row = self.db.execute('SELECT metadata FROM outbox WHERE checksum=?', (checksum,)).fetchone()
+                name = json.loads(row[0]).get('filename') if row else None
+                label = f'Upload received — {name}' if name else 'Upload received'
+                record_activity(self.db, 'success', label)
 
     def status(self, failure=None):
         if failure is not None:
             with self.db:
+                prev_scan = self.db.execute("SELECT value FROM agent_status WHERE key='scan'").fetchone()
                 self.db.execute("INSERT OR REPLACE INTO agent_status VALUES ('scan',?)", (failure,))
                 if failure:
                     record_activity(self.db, 'failure', 'Recorder scan: ' + failure)
+                elif prev_scan and prev_scan[0]:
+                    record_activity(self.db, 'success', 'Scan complete — recorder healthy')
         rows = self.db.execute('SELECT * FROM outbox WHERE receipt IS NULL').fetchall()
         scan = self.db.execute("SELECT value FROM agent_status WHERE key='scan'").fetchone()
         return {'pending_bytes': sum(json.loads(row['metadata'])['size'] for row in rows),
@@ -185,6 +241,29 @@ class Outbox:
                                 scan[0] if scan and scan[0] else None),
                 'storage_pressure': shutil.disk_usage(self.spool).free < self.config.reserve_bytes}
 
+    def prune_spool(self, present_files: set[tuple[str, int]]):
+        """Remove local spool copies that have receipts and are no longer on the recorder."""
+        rows = self.db.execute('SELECT checksum, metadata FROM outbox WHERE receipt IS NOT NULL').fetchall()
+        pruned = 0
+        freed = 0
+        for row in rows:
+            meta = json.loads(row['metadata'])
+            if (meta.get('filename'), meta.get('size')) in present_files:
+                continue
+            target = self.spool / row['checksum']
+            if not target.is_dir():
+                continue
+            size = sum(p.stat().st_size for p in target.rglob('*') if p.is_file())
+            shutil.rmtree(target)
+            pruned += 1
+            freed += size
+        if pruned:
+            fsync_directory(self.spool)
+            label = f'Pruned {pruned} local spool copy(ies) ({freed / 1024**2:.1f} MiB freed)'
+            with self.db:
+                record_activity(self.db, 'success', label)
+        return {'pruned': pruned, 'freed_bytes': freed}
+
 
 class UploadCancelled(Exception):
     """Stop at a request boundary; the retained upload can resume later."""
@@ -192,7 +271,15 @@ class UploadCancelled(Exception):
 
 def transfer(box, row, client, progress=lambda event: None):
     meta = json.loads(row['metadata'])
-    progress({'stage': 'Connecting', 'done': 0, 'total': meta['size']})
+    name = meta.get('filename')
+
+    def emit(event):
+        if name:
+            event = {**event, 'file': name}
+        _write_progress(box.config.root, event)
+        progress(event)
+
+    emit({'stage': 'Connecting', 'done': 0, 'total': meta['size']})
     # Allocation is also the reconciliation query after a lost response.
     response = client.post('/ingest/uploads', json=meta)
     response.raise_for_status()
@@ -209,7 +296,7 @@ def transfer(box, row, client, progress=lambda event: None):
     audio = box.spool / row['checksum'] / 'audio.mp3'
     if audio.stat().st_size != meta['size'] or sha256_file(audio) != meta['sha256']:
         raise ValueError('spool_corruption')
-    progress({'stage': 'Uploading', 'done': offset, 'total': meta['size']})
+    emit({'stage': 'Uploading', 'done': offset, 'total': meta['size']})
     with audio.open('rb') as stream:
         stream.seek(offset)
         while chunk := stream.read(box.config.chunk_bytes):
@@ -220,8 +307,8 @@ def transfer(box, row, client, progress=lambda event: None):
             offset += len(chunk)
             if response.json().get('offset') != offset:
                 raise ValueError('invalid_offset')
-            progress({'stage': 'Uploading', 'done': offset, 'total': meta['size']})
-    progress({'stage': 'Waiting for receipt', 'done': offset, 'total': meta['size']})
+            emit({'stage': 'Uploading', 'done': offset, 'total': meta['size']})
+    emit({'stage': 'Waiting for receipt', 'done': offset, 'total': meta['size']})
     response = client.post('/ingest/uploads/' + upload_id + '/complete')
     response.raise_for_status()
     box.acknowledge(row['checksum'], response.json())
@@ -235,15 +322,23 @@ def run_agent(config: AgentConfig, *, client=None, now=None, scan=True, force=Fa
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            progress({'stage': 'Uploader busy; waiting for its lock'})
+            progress({'stage': 'Background agent active (scanning/uploading); waiting'})
             return {'busy': True}
         box = Outbox(config)
         owned_client = client is None
         try:
             scan_failure = None
+            present_files = None
             if scan:
+                _write_progress(config.root, {'stage': 'Scanning recorder'})
                 try:
-                    box.snapshot(validate_volume(config))
+                    folder = validate_volume(config)
+                    box.snapshot(folder)
+                    present_files = {
+                        (p.name, p.stat().st_size) for p in folder.iterdir()
+                        if not p.is_symlink() and p.is_file() and not p.name.startswith('.')
+                        and p.suffix.lower() == '.mp3'
+                    }
                     scan_failure = ''
                 except PermissionError:
                     scan_failure = 'recorder_access_denied'
@@ -264,6 +359,8 @@ def run_agent(config: AgentConfig, *, client=None, now=None, scan=True, force=Fa
                     except (httpx.HTTPError, OSError, ValueError, KeyError):
                         box.failure(row['checksum'], 'transfer_unavailable',
                                     time.time() if now is None else now)
+            if present_files is not None:
+                box.prune_spool(present_files)
             status = box.status(scan_failure)
             next_attempt = box.db.execute(
                 'SELECT min(next_attempt) FROM outbox WHERE receipt IS NULL').fetchone()[0]
@@ -276,6 +373,7 @@ def run_agent(config: AgentConfig, *, client=None, now=None, scan=True, force=Fa
                     pass  # persisted locally; next scheduled run reports again
             return status
         finally:
+            _clear_progress(config.root)
             box.close()
             if owned_client and client is not None:
                 client.close()

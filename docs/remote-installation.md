@@ -173,18 +173,23 @@ has finished. Completed job hashes remain authoritative after audio retention.
 
 ## Buffer and recovery policy
 
-- No automated Mac spool deletion in this implementation. Acknowledged copies
-  remain available; monitor local disk space. Failed local snapshots leave Sony
-  originals intact. Hidden interrupted snapshot directories are never uploaded.
+- After a successful scan of the mounted, identity-validated recorder, the Mac
+  agent automatically prunes local `spool/<sha256>` copies that both have a
+  confirmed receipt on mimir and no longer match any `(filename, size)` file on
+  the recorder. Copies still present on the recorder remain available for safe
+  eject verification and fast rescans; unreceipted copies always remain for
+  retry; `outbox.sqlite` receipt rows are kept indefinitely for deduplication.
+  Failed local snapshots leave Sony originals intact. Hidden interrupted
+  snapshot directories are never uploaded.
 - Active central sessions reserve disk capacity. Limits default to 2 GiB per
   recording, 1 MiB chunks, 20 GiB central intake storage and 1 GiB free reserve.
   Exhausted storage returns a safe retryable failure, never a false receipt.
 - Upload allocation is idempotent per device/hash. Its offset identifies the
   committed byte prefix. Repeating completion after a lost acknowledgment returns
   the same receipt. The ledger registers one job across both Macs and direct USB.
-- Interrupted/abandoned sessions remain for audit and recovery. Operators should
-  inspect capacity before approving cleanup of stale temporary data. Automatic
-  expiry and spool retention are intentionally not activated.
+- Interrupted/abandoned central sessions remain for audit and recovery.
+  Operators should inspect capacity before approving cleanup of stale temporary
+  data. Automatic central session expiry is intentionally not activated.
 - The existing saga backup excludes audio. A receipt is not an independent audio
   backup. Keep both Sony originals and Mac snapshots until the operator chooses
   an explicit audio backup/retention policy before production. Losing mimir and
@@ -388,9 +393,13 @@ without a local agent configuration, it shows production transcription and
 Obsidian publication using the checkout's `.env`. `--once` works in both modes.
 Live watch opens a curses dashboard on both machines, refreshing in place instead
 of scrolling. Quit with `q`, Escape or Ctrl-C; press `r` to refresh immediately.
-The Mac dashboard shows local buffer counts, receipt progress, pending bytes,
-retry count, last upload error and historical recorder scan status. A receipt
-still means delivery only, not completed transcription or publication.
+The Mac dashboard shows recorder mount state, tunnel reachability, scan status
+(`OK` when clean), live agent activity (measured byte/file progress from
+`agent-progress.json` or fallback snapshot write rate from
+`spool/.snapshot-*/audio.mp3`), local buffer counts, receipt progress, pending
+bytes, retry count, any active upload error, and recent events (both successes
+and errors) from the rolling `events` table in `outbox.sqlite`. A receipt still
+means delivery only, not completed transcription or publication.
 Use `--ui compact` explicitly for scrolling text, or `--once` for one snapshot.
 The live curses view requires an interactive terminal, including an SSH terminal;
 use `--once` for redirected output.

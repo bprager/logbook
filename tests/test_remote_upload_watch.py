@@ -49,7 +49,7 @@ class WatchUploadTests(TestCase):
                 patch('logbook.remote_agent.validate_volume') as scan:
             with WatchUploads(self.config) as worker:
                 self.assertTrue(entered.wait(3))
-                self.assertEqual(worker.snapshot(), {'stage': 'Uploading', 'done': 4, 'total': 10})
+                self.assertEqual(worker.snapshot(), {'stage': 'Uploading', 'done': 4, 'total': 10, 'file': '261011_1200.mp3'})
                 with (self.config.root / 'agent.lock').open('a') as lock:
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

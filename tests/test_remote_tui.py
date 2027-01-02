@@ -13,7 +13,7 @@ class RemoteTuiTests(TestCase):
         for value in ('28', '27', '1', '3.1 MiB', '4', 'transfer_unavailable', '[q] quit'):
             self.assertIn(value, text)
         self.assertIn('not transcription', text)
-        self.assertIn('No scan result', text)
+        self.assertIn('Scan: OK', text)
 
     def test_empty_and_small_terminal_keep_quit_visible(self):
         self.assertIn('No recordings buffered yet', '\n'.join(render_status({'state':'not_started'}, 80, 24)))
@@ -85,9 +85,44 @@ class RemoteTuiTests(TestCase):
             'activity':'Upload: transfer_unavailable'}}, 100, 30))
         self.assertIn('2026-10-11', text)
         self.assertIn('Upload received', text)
-        self.assertIn('Last success', text)
-        self.assertIn('Last failure', text)
+        self.assertIn('OK ', text)
+        self.assertIn('ERR', text)
+        self.assertIn('RECENT EVENTS', text)
         self.assertIn('Not recorded', '\n'.join(render_status({}, 100, 30)))
+
+    def test_live_environment_progress_and_snapshot_fallback(self):
+        status = {
+            'state': 'buffered',
+            'buffered': 10,
+            'received': 10,
+            'pending': 0,
+            'mount': 'mounted',
+            'tunnel': 'up',
+            'lock_busy': True,
+            'last_scan': '',
+            'agent_progress': {
+                'stage': 'Copying',
+                'file': '270101_1420.mp3',
+                'done': 50,
+                'total': 100,
+                'index': 2,
+                'count': 5,
+            },
+        }
+        text = '\n'.join(render_status(status, 100, 30))
+        self.assertIn('Recorder: Mounted', text)
+        self.assertIn('Tunnel: UP', text)
+        self.assertIn('Copying: 270101_1420.mp3 | file 2/5', text)
+        self.assertIn('[##########----------] 50%', text)
+
+        snap_status = {
+            **status,
+            'agent_progress': None,
+            'active_snapshot': {'name': '.snapshot-abc', 'bytes': 4 * 1024**2, 'rate_bps': 2 * 1024**2},
+        }
+        snap_text = '\n'.join(render_status(snap_status, 100, 30))
+        self.assertIn('.snapshot-abc/audio.mp3', snap_text)
+        self.assertIn('4.0 MiB written, 2.0 MiB/s', snap_text)
 
     def test_eject_without_callback_and_resize_during_progress(self):
         for ejector in (None, Mock(return_value=(True, 'Ejected'))):

@@ -249,3 +249,30 @@ class RemoteAgentTests(TestCase):
         box = Outbox(self.config)
         self.addCleanup(box.close)
         self.assertEqual(box.pending(10**12)[0]['retries'], 1)
+
+    def test_prune_spool_keeps_unreceipted_and_present_files(self):
+        second = self.folder / '261009_0900.mp3'
+        second.write_bytes(b'second audio')
+        third = self.folder / '261009_1000.mp3'
+        third.write_bytes(b'third audio')
+        box = Outbox(self.config)
+        self.addCleanup(box.close)
+        box.snapshot(self.folder)
+        rows = {json.loads(r['metadata'])['filename']: r['checksum'] for r in box.pending(10**12)}
+        # Acknowledge first (still on recorder) and second (removed from recorder).
+        # Leave third unreceipted and removed from recorder.
+        box.acknowledge(rows['261009_0830.mp3'], {'state': 'present', 'receipt_id': 'r1'})
+        box.acknowledge(rows['261009_0900.mp3'], {'state': 'present', 'receipt_id': 'r2'})
+        present = {('261009_0830.mp3', len(b'test audio'))}
+        result = box.prune_spool(present)
+        self.assertEqual(result['pruned'], 1)
+        self.assertTrue((box.spool / rows['261009_0830.mp3'] / 'audio.mp3').exists())
+        self.assertFalse((box.spool / rows['261009_0900.mp3']).exists())
+        self.assertTrue((box.spool / rows['261009_1000.mp3'] / 'audio.mp3').exists())
+        # Receipt row remains in outbox for deduplication and history.
+        kept = box.db.execute('SELECT receipt FROM outbox WHERE checksum=?',
+                              (rows['261009_0900.mp3'],)).fetchone()
+        self.assertEqual(kept[0], 'r2')
+        last_success = json.loads(box.db.execute(
+            "SELECT value FROM agent_status WHERE key='last_success'").fetchone()[0])
+        self.assertIn('Pruned 1 local spool copy', last_success['activity'])

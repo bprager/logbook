@@ -34,8 +34,13 @@ Remote app updates explicitly select the native hardware compiler architecture,
 then compile and verify signatures in a staging directory before replacement.
 The signed remote app uses `LSUIElement` so scheduled runs do not appear in the
 Dock. Keep mount/login events plus the one-minute retry schedule: upload recovery
-must continue after the recorder is removed. Read-only watch opens the local
-outbox in SQLite read-only mode. Explicit eject shares the agent lock, validates
+must continue after the recorder is removed. Read-only watch opens the local outbox in SQLite read-only mode, checks mount
+and tunnel reachability non-blockingly, displays live background agent progress
+(from atomic `agent-progress.json` or active `spool/.snapshot-*` fallback), and
+shows a rolling history of recent successes and errors from the `events` table.
+After a successful scan of the mounted, verified recorder, receipted local
+spool copies whose `(filename, size)` is no longer on the recorder are pruned
+automatically while preserving `outbox.sqlite` receipt rows for deduplication. Explicit eject shares the agent lock, validates
 the USB identity, hashes sources and retained snapshots, and refuses incomplete
 or changed copies before a normal diskutil eject. No server connection is needed.
 The existing mimir app, pipeline and retention services are unchanged.
